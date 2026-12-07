@@ -9,6 +9,7 @@ from rio_tiler.errors import NoAssetFoundError
 from rio_tiler.io.xarray import XarrayReader
 from rio_tiler.models import ImageData
 from rio_tiler.types import ColorMapType
+from rioxarray.exceptions import MissingSpatialDimensionError
 from titiler.core.algorithm import algorithms as default_algorithms
 from titiler.core.algorithm.base import BaseAlgorithm
 from titiler.core.dependencies import DefaultDependency
@@ -44,6 +45,16 @@ ResamplingMethod = Literal[
     "sum",
     "rms",
 ]
+
+
+def _is_rgb(data_array: DataArray) -> bool:
+    """Whether a DataArray holds RGB(A) bands: a single 3- or 4-long band dim."""
+    try:
+        spatial_dims = (data_array.rio.x_dim, data_array.rio.y_dim)
+    except MissingSpatialDimensionError:
+        return False
+    non_spatial = [dim for dim in data_array.dims if dim not in spatial_dims]
+    return len(non_spatial) == 1 and data_array.sizes[non_spatial[0]] in (3, 4)
 
 
 def _normalize_resampling(value: ResamplingMethod | Resampling) -> Resampling:
@@ -99,6 +110,7 @@ class TiTilerServer(_FastApiTileServer):
             tile_dim_scale=tile_dim_scale,
             has_algorithm=algorithm is not None,
             extra_params=kwargs,
+            is_rgb=_is_rgb(data_array),
         )
 
         await self.start()
