@@ -33,3 +33,4 @@ jobs:
           ignore_links: >-
             ^/.*
             https://leafmap\.org.*
+            https://www\.theia-land\.fr.*
