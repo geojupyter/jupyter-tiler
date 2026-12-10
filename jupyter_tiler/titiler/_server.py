@@ -19,6 +19,7 @@ from xarray import DataArray
 from xarray.core.types import InterpOptions
 
 from jupyter_tiler._base_server import _FastApiTileServer
+from jupyter_tiler._chunk_cache import ChunkCache
 from jupyter_tiler.constants._messages import (
     _found_bug_message,
     _not_initialized_message,
@@ -75,7 +76,15 @@ class TiTilerServer(_FastApiTileServer):
     In practice, there should only ever be a single instance of this class.
     But this class is not a singleton: the public API handles this under the hood via a
     private function which holds a single instance in its cache.
+
+    Args:
+        chunk_cache: Cache of computed chunks for Dask-backed arrays added with
+            ``cache=True``, shared by all of them. Defaults to a 1 GiB cache.
     """
+
+    def __init__(self, chunk_cache: ChunkCache | None = None) -> None:
+        super().__init__()
+        self.chunk_cache = chunk_cache if chunk_cache is not None else ChunkCache()
 
     def _init_fastapi_app(self) -> FastAPI:
         app = FastAPI(
@@ -100,9 +109,13 @@ class TiTilerServer(_FastApiTileServer):
         colormap_range: tuple[float, float] | None = None,
         tile_dim_scale: int = 1,
         algorithm: BaseAlgorithm | None = None,
+        cache: bool = True,
         **kwargs: str | int,
     ) -> str:
         """Add a data array to the TiTiler server."""
+        if cache:
+            data_array = self.chunk_cache.wrap(data_array)
+
         params = _build_tile_query_params(
             colormap_name=colormap_name,
             colormap=colormap,

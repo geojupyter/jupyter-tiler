@@ -17,7 +17,6 @@ from rasterio.transform import from_origin
 from jupyter_tiler import _stac as stac_module
 from jupyter_tiler import datacube
 from jupyter_tiler.datacube import (
-    cache_chunks,
     search_stac_items,
     select_at_max,
     stack_stac_items,
@@ -98,58 +97,6 @@ def test_select_at_max_along_another_dim() -> None:
     selected = select_at_max(data, score, dim="member")
 
     assert selected.values.tolist() == [3, 2]
-
-
-def test_cache_chunks_computes_each_chunk_once() -> None:
-    calls: list[tuple[int, ...]] = []
-
-    def make_chunk(block_id: tuple[int, ...] | None = None) -> np.ndarray:
-        assert block_id is not None
-        calls.append(tuple(block_id))
-        return np.full((2, 2), sum(block_id), dtype="float32")
-
-    lazy = da.map_blocks(  # type: ignore[no-untyped-call]
-        make_chunk, chunks=((2, 2), (2, 2)), dtype="float32"
-    )
-    array = xr.DataArray(lazy, dims=["y", "x"], coords={"y": np.arange(4)})
-
-    cached = cache_chunks(array)
-
-    assert isinstance(cached.data, da.Array)
-    assert cached.chunks == array.chunks
-    assert cached["y"].values.tolist() == [0, 1, 2, 3]
-    np.testing.assert_array_equal(cached.values, array.values)
-    calls.clear()
-
-    cached.values  # noqa: B018
-    cached.isel(x=slice(0, 1)).values  # noqa: B018
-    assert calls == []
-
-
-def test_cache_chunks_evicts_least_recently_used() -> None:
-    calls: list[tuple[int, ...]] = []
-
-    def make_chunk(block_id: tuple[int, ...] | None = None) -> np.ndarray:
-        assert block_id is not None
-        calls.append(tuple(block_id))
-        return np.zeros(4, dtype="uint8")
-
-    lazy = da.map_blocks(  # type: ignore[no-untyped-call]
-        make_chunk, chunks=((4, 4),), dtype="uint8"
-    )
-    cached = cache_chunks(xr.DataArray(lazy, dims=["x"]), max_bytes=4)
-
-    cached.isel(x=slice(0, 4)).values  # noqa: B018
-    cached.isel(x=slice(4, 8)).values  # evicts the first chunk  # noqa: B018
-    cached.isel(x=slice(0, 4)).values  # noqa: B018
-
-    assert calls == [(0,), (1,), (0,)]
-
-
-def test_cache_chunks_passes_numpy_through() -> None:
-    array = xr.DataArray(np.zeros(3), dims=["x"])
-
-    assert cache_chunks(array) is array
 
 
 def test_is_rgb() -> None:
@@ -311,7 +258,7 @@ async def test_quality_mosaic_from_stac_serves_rgb_tiles(tmp_path: Path) -> None
     red, nir = cube.sel(band="red"), cube.sel(band="nir")
     composite = select_at_max(cube.sel(band=["red", "green", "blue"]), nir - red)
 
-    url = await add_data_array(cache_chunks(composite), colormap_range=(0, 3000))
+    url = await add_data_array(composite, colormap_range=(0, 3000))
 
     assert "colormap_name" not in url
     base_url = f"http://localhost:{url.removeprefix('/proxy/')}"

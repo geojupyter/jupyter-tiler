@@ -25,6 +25,7 @@ async def add_data_array(  # noqa: PLR0913
     colormap_range: tuple[float, float] | None = None,
     tile_dim_scale: int = 1,
     algorithm: BaseAlgorithm | None = None,
+    cache: bool = True,
     **kwargs: str | int,
 ) -> str:
     """Adds a DataArray to the TiTiler server.
@@ -52,6 +53,14 @@ async def add_data_array(  # noqa: PLR0913
         algorithm: A TiTiler algorithm class.
             See the `TiTiler algorithm docs <https://developmentseed.org/titiler/examples/notebooks/Working_with_Algorithm>`_
             for details.
+        cache: For a Dask-backed ``data_array``, keep its computed chunks in
+            memory so that each one is computed once, on the first tile that
+            needs it, instead of for every tile. Cached chunks of all the arrays
+            share a 1 GiB budget (see :func:`set_chunk_cache_size`), the least
+            recently used ones are evicted beyond it. Chunks are computed with
+            the active Dask scheduler. Set to ``False`` for arrays that are
+            cheap to recompute, or see
+            :func:`jupyter_tiler.datacube.cache_chunks` for a separate budget.
         kwargs: Additional query parameters to include in the TiTiler request URL.
 
     Returns:
@@ -64,8 +73,22 @@ async def add_data_array(  # noqa: PLR0913
         colormap_range=colormap_range,
         tile_dim_scale=tile_dim_scale,
         algorithm=algorithm,
+        cache=cache,
         **kwargs,
     )
+
+
+def set_chunk_cache_size(max_bytes: int) -> None:
+    """Set the memory budget for the chunks cached by :func:`add_data_array`.
+
+    The budget is shared by all the arrays added with ``cache=True``, and is
+    1 GiB by default. Lowering it evicts the least recently used chunks right
+    away. ``0`` keeps only the most recently used chunk.
+
+    Args:
+        max_bytes: Memory budget for cached chunks, in bytes.
+    """
+    _get_server().chunk_cache.max_bytes = max_bytes
 
 
 async def add_stac_array(  # noqa: PLR0913

@@ -8,7 +8,6 @@ server when a map asks for a tile. They are meant to be chained, then handed to
 .. code-block:: python
 
     from jupyter_tiler.datacube import (
-        cache_chunks,
         search_stac_items,
         select_at_max,
         stack_stac_items,
@@ -29,25 +28,22 @@ server when a map asks for a tile. They are meant to be chained, then handed to
     ndvi = (nir - red) / (nir + red)
     composite = select_at_max(cube.sel(band=["B04", "B03", "B02"]), ndvi)
 
-    url = await add_data_array(cache_chunks(composite), colormap_range=(0, 3000))
+    # Computed chunks are cached: panning and zooming reuse them
+    url = await add_data_array(composite, colormap_range=(0, 3000))
 """
 
-from collections import OrderedDict
 from collections.abc import Sequence
-from threading import Lock
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-import dask
-import dask.array as da
 import numpy as np
 import pystac
 import rioxarray  # noqa: F401  (registers the ``.rio`` accessor)
 import stackstac
 import xarray as xr
-from dask.highlevelgraph import HighLevelGraph
 from pystac_client import ItemSearch
 from rasterio.enums import Resampling
 
+from jupyter_tiler._chunk_cache import cache_chunks
 from jupyter_tiler._stac import (
     GDAL_ENV,
     is_planetary_computer,
@@ -55,8 +51,12 @@ from jupyter_tiler._stac import (
     sign_planetary_computer_items,
 )
 
-if TYPE_CHECKING:
-    from dask.typing import Key
+__all__ = [
+    "cache_chunks",
+    "search_stac_items",
+    "select_at_max",
+    "stack_stac_items",
+]
 
 
 def _with_crs_of(result: xr.DataArray, source: xr.DataArray) -> xr.DataArray:
@@ -234,86 +234,3 @@ def select_at_max(
     selected.name = data.name
     with_nodata: xr.DataArray = _with_crs_of(selected, data).rio.write_nodata(np.nan)
     return with_nodata
-
-
-class _ChunkCache:
-    """Compute each chunk of a Dask array at most once, on demand, LRU-bounded."""
-
-    def __init__(self, array: da.Array, max_bytes: int) -> None:
-        self._array = array
-        self._max_bytes = max_bytes
-        self._chunks: OrderedDict[tuple[int, ...], np.ndarray] = OrderedDict()
-        self._nbytes = 0
-        self._lock = Lock()
-        self._chunk_locks: dict[tuple[int, ...], Lock] = {}
-
-    def _chunk_lock(self, block_id: tuple[int, ...]) -> Lock:
-        with self._lock:
-            return self._chunk_locks.setdefault(block_id, Lock())
-
-    def _get_cached(self, block_id: tuple[int, ...]) -> np.ndarray | None:
-        with self._lock:
-            chunk = self._chunks.get(block_id)
-            if chunk is not None:
-                self._chunks.move_to_end(block_id)
-            return chunk
-
-    def get(self, block_id: tuple[int, ...]) -> np.ndarray:
-        chunk = self._get_cached(block_id)
-        if chunk is not None:
-            return chunk
-
-        # One lock per chunk: concurrent tile requests needing the same chunk
-        # wait for a single computation instead of each running their own.
-        with self._chunk_lock(block_id):
-            chunk = self._get_cached(block_id)
-            if chunk is not None:
-                return chunk
-            with dask.config.set(scheduler="threads"):
-                chunk = np.asarray(self._array.blocks[block_id].compute())
-            with self._lock:
-                self._chunks[block_id] = chunk
-                self._nbytes += chunk.nbytes
-                while self._nbytes > self._max_bytes and len(self._chunks) > 1:
-                    _, evicted = self._chunks.popitem(last=False)
-                    self._nbytes -= evicted.nbytes
-            return chunk
-
-
-def cache_chunks(data_array: xr.DataArray, *, max_bytes: int = 2**30) -> xr.DataArray:
-    """Keep computed chunks of a lazy DataArray in memory, computing them on demand.
-
-    Expensive reductions (like :func:`select_at_max` over a long time series) are
-    recomputed from the source assets every time a tile needs them, and
-    neighbouring tiles or tiles at other zoom levels usually need the same
-    chunks. The returned
-    DataArray is still lazy, but each chunk is computed at most once, on first
-    access, then served from memory. Concurrent requests for a chunk wait for a
-    single computation.
-
-    Chunks are computed with Dask's threaded scheduler, and the cache lives in
-    the current process.
-
-    Args:
-        data_array: A Dask-backed DataArray. Non-Dask arrays are returned as is.
-        max_bytes: Memory budget for cached chunks. The least recently used
-            chunks are evicted beyond it.
-
-    Returns:
-        A lazy DataArray with the same values, coordinates and chunks.
-    """
-    array = data_array.data
-    if not isinstance(array, da.Array):
-        return data_array
-
-    cache = _ChunkCache(array, max_bytes)
-    name = f"cached-{array.name}"
-    layer: dict[Key, Any] = {
-        (name, *block_id): (cache.get, block_id)
-        for block_id in np.ndindex(*array.numblocks)
-    }
-    graph = HighLevelGraph.from_collections(name, layer, dependencies=[])
-    cached = da.Array(  # type: ignore[no-untyped-call]
-        graph, name, chunks=array.chunks, dtype=array.dtype
-    )
-    return data_array.copy(data=cached)
