@@ -9,6 +9,7 @@ from rio_tiler.errors import NoAssetFoundError
 from rio_tiler.io.xarray import XarrayReader
 from rio_tiler.models import ImageData
 from rio_tiler.types import ColorMapType
+from rioxarray.exceptions import MissingSpatialDimensionError
 from titiler.core.algorithm import algorithms as default_algorithms
 from titiler.core.algorithm.base import BaseAlgorithm
 from titiler.core.dependencies import DefaultDependency
@@ -18,6 +19,7 @@ from xarray import DataArray
 from xarray.core.types import InterpOptions
 
 from jupyter_tiler._base_server import _FastApiTileServer
+from jupyter_tiler._chunk_cache import ChunkCache
 from jupyter_tiler.constants._messages import (
     _found_bug_message,
     _not_initialized_message,
@@ -46,6 +48,16 @@ ResamplingMethod = Literal[
 ]
 
 
+def _is_rgb(data_array: DataArray) -> bool:
+    """Whether a DataArray holds RGB(A) bands: a single 3- or 4-long band dim."""
+    try:
+        spatial_dims = (data_array.rio.x_dim, data_array.rio.y_dim)
+    except MissingSpatialDimensionError:
+        return False
+    non_spatial = [dim for dim in data_array.dims if dim not in spatial_dims]
+    return len(non_spatial) == 1 and data_array.sizes[non_spatial[0]] in (3, 4)
+
+
 def _normalize_resampling(value: ResamplingMethod | Resampling) -> Resampling:
     """Normalize a resampling value to a rasterio Resampling enum."""
     if isinstance(value, Resampling):
@@ -64,7 +76,15 @@ class TiTilerServer(_FastApiTileServer):
     In practice, there should only ever be a single instance of this class.
     But this class is not a singleton: the public API handles this under the hood via a
     private function which holds a single instance in its cache.
+
+    Args:
+        chunk_cache: Cache of computed chunks for Dask-backed arrays added with
+            ``cache=True``, shared by all of them. Defaults to a 1 GiB cache.
     """
+
+    def __init__(self, chunk_cache: ChunkCache | None = None) -> None:
+        super().__init__()
+        self.chunk_cache = chunk_cache if chunk_cache is not None else ChunkCache()
 
     def _init_fastapi_app(self) -> FastAPI:
         app = FastAPI(
@@ -89,9 +109,13 @@ class TiTilerServer(_FastApiTileServer):
         colormap_range: tuple[float, float] | None = None,
         tile_dim_scale: int = 1,
         algorithm: BaseAlgorithm | None = None,
+        cache: bool = True,
         **kwargs: str | int,
     ) -> str:
         """Add a data array to the TiTiler server."""
+        if cache:
+            data_array = self.chunk_cache.wrap(data_array)
+
         params = _build_tile_query_params(
             colormap_name=colormap_name,
             colormap=colormap,
@@ -99,6 +123,7 @@ class TiTilerServer(_FastApiTileServer):
             tile_dim_scale=tile_dim_scale,
             has_algorithm=algorithm is not None,
             extra_params=kwargs,
+            is_rgb=_is_rgb(data_array),
         )
 
         await self.start()

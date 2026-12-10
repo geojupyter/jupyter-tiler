@@ -60,6 +60,7 @@ intersphinx_mapping = {
     "titiler": ("https://developmentseed.org/titiler/", None),
     "xarray": ("https://docs.xarray.dev/en/stable/", None),
     "rio_tiler": ("https://cogeotiff.github.io/rio-tiler/latest", None),
+    "pystac": ("https://pystac.readthedocs.io/en/stable/", None),
 }
 
 # Support Google style docstrings, no mixing

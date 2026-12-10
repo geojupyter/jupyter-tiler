@@ -21,11 +21,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: "jupyterlab/maintainer-tools/.github/actions/base-setup@21b1cac622018fd37ec13a1c8081da814e10d94e" # v1
+      - uses: "jupyterlab/maintainer-tools/.github/actions/base-setup@7fdff066fd26a47fabe44e7f91fcc5f659e0b792" # v1.2.0
+        with:
+          # The default pipx install of hatch fails on GitHub runners
+          # ("Cannot write the shared pip path in /opt/pipx/...")
+          python_package_manager: "uv pip"
 
-      - uses: "jupyterlab/maintainer-tools/.github/actions/check-links@21b1cac622018fd37ec13a1c8081da814e10d94e" # v1
+      - uses: "jupyterlab/maintainer-tools/.github/actions/check-links@7fdff066fd26a47fabe44e7f91fcc5f659e0b792" # v1.2.0
         with:
           # Allow absolute links; any broken links will get caught in the docs build
           ignore_links: >-
             ^/.*
             https://leafmap\.org.*
+            https://www\.theia-land\.fr.*
