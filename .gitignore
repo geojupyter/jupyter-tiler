@@ -125,3 +125,10 @@ dmypy.json
 
 # Yarn cache
 .yarn/
+
+# jupyter stuff
+.jupyter
+.jupyter_ystore.db
+
+# docs build
+docs/html

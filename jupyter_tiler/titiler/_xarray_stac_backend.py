@@ -6,13 +6,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from threading import BoundedSemaphore, Condition, Event, Lock
 from typing import Annotated, Any, Literal
-from urllib.parse import parse_qs, urlparse
 
 import attr
 import dask
 import numpy as np
 import pystac
-import requests
 import stackstac
 import xarray
 from attrs import define
@@ -25,12 +23,10 @@ from morecantile import Tile, TileMatrixSets
 from morecantile import tms as morecantile_tms
 from pydantic import Field
 from pystac_client import ItemSearch
-from pystac_client.stac_api_io import StacApiIO
 from rasterio.enums import Resampling
 from rio_tiler.errors import NoAssetFoundError
 from rio_tiler.models import ImageData
 from rio_tiler.types import ColorMapType
-from stackstac.rio_env import LayeredEnv
 from starlette.responses import Response
 from titiler.core.dependencies import (
     ColorMapParams,
@@ -48,8 +44,14 @@ from titiler.stacapi.dependencies import (
     STACAPIExtensionParams,
 )
 from titiler.stacapi.settings import CacheSettings, ItemsSettings, RetrySettings
-from urllib3 import Retry
 from xarray.core.types import InterpOptions
+
+from jupyter_tiler._stac import (
+    GDAL_ENV,
+    is_planetary_computer,
+    make_stac_api_io,
+    sign_planetary_computer_items,
+)
 
 cache_config = CacheSettings()
 retry_config = RetrySettings()
@@ -58,79 +60,10 @@ items_config = ItemsSettings(max_items=8)
 ttl_cache: Any = TTLCache(maxsize=cache_config.maxsize, ttl=cache_config.ttl)
 _DEFAULT_DASK_WORKERS = max(1, min(8, os.cpu_count() or 1))
 
-# GDAL config used when reading remote assets: unlike stackstac's default env,
-# it sets HTTP timeouts/retries so a stalled request fails instead of blocking
-# GDAL's shared curl handle forever (which would hang every concurrent tile).
-_GDAL_ENV = LayeredEnv(
-    always={
-        "GDAL_HTTP_MULTIRANGE": "YES",
-        "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
-        "GDAL_HTTP_TIMEOUT": "30",
-        "GDAL_HTTP_MAX_RETRY": "3",
-        "GDAL_HTTP_RETRY_DELAY": "0.5",
-    },
-    open={
-        "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
-        "VSI_CACHE": True,
-    },
-    read={"VSI_CACHE": False},
-)
-
 # Max number of tile batches whose stackstac reads run at the same time.
 # Concurrent remote (/vsicurl) reads contend on GDAL's curl handle, so
 # unbounded concurrency makes tile bursts pathologically slow.
 _TILE_COMPUTE_SEMAPHORE = BoundedSemaphore(4)
-
-# Timeout (seconds) for STAC API search requests.
-_STAC_HTTP_TIMEOUT = 30
-
-# Microsoft Planetary Computer requires SAS-signed asset URLs (unsigned ones
-# return 409). We sign Azure Blob hrefs directly against PC's SAS token
-# endpoint, no extra dependency needed.
-_PLANETARY_COMPUTER_HOST = "planetarycomputer.microsoft.com"
-_PC_SAS_TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token"  # noqa: S105
-_PC_BLOB_DOMAIN = ".blob.core.windows.net"
-_sas_token_cache: Any = TTLCache(maxsize=64, ttl=3000)
-_sas_token_lock = Lock()
-
-
-def _pc_sas_token(account: str, container: str) -> str:
-    """Fetch (and cache) a SAS token for an Azure account/container from PC."""
-    key = hashkey(account, container)
-    with _sas_token_lock:
-        cached: str | None = _sas_token_cache.get(key)
-    if cached is not None:
-        return cached
-    url = f"{_PC_SAS_TOKEN_URL}/{account}/{container}"
-    resp = requests.get(
-        url, headers={"Accept": "application/json"}, timeout=_STAC_HTTP_TIMEOUT
-    )
-    resp.raise_for_status()
-    token = str(resp.json()["token"])
-    with _sas_token_lock:
-        _sas_token_cache[key] = token
-    return token
-
-
-def _sign_blob_url(href: str) -> str:
-    """Append a SAS token to an Azure Blob URL; other URLs are unchanged."""
-    parsed = urlparse(href)
-    if not parsed.netloc.endswith(_PC_BLOB_DOMAIN):
-        return href
-    if {"st", "se", "sp", "sig"} & set(parse_qs(parsed.query)):
-        return href  # already signed
-    account = parsed.netloc.split(".")[0]
-    container = parsed.path.lstrip("/").split("/", 1)[0]
-    sep = "&" if parsed.query else "?"
-    return f"{href}{sep}{_pc_sas_token(account, container)}"
-
-
-def _sign_planetary_computer_items(items: list[pystac.Item]) -> list[pystac.Item]:
-    """SAS-sign the asset hrefs of STAC items hosted on Planetary Computer."""
-    for item in items:
-        for asset in item.assets.values():
-            asset.href = _sign_blob_url(asset.href)
-    return items
 
 
 # Tile batching: concurrent same-z tile requests (what a map viewport fires)
@@ -387,13 +320,10 @@ class XarraySTACAPIBackend(STACAPIBackend):
             "max_items": max_items or items_config.max_items,
         }
 
-        stac_api_io = StacApiIO(
-            max_retries=Retry(
-                total=retry_config.retry,
-                backoff_factor=retry_config.retry_factor,
-            ),
+        stac_api_io = make_stac_api_io(
+            retries=retry_config.retry,
+            backoff_factor=retry_config.retry_factor,
             headers=self.api_params.get("headers", {}),
-            timeout=_STAC_HTTP_TIMEOUT,
         )
 
         params = {
@@ -407,8 +337,8 @@ class XarraySTACAPIBackend(STACAPIBackend):
             f"{self.api_params['url']}/search", stac_io=stac_api_io, **params
         )
         items = list(results.items())
-        if _PLANETARY_COMPUTER_HOST in self.api_params["url"]:
-            items = _sign_planetary_computer_items(items)
+        if is_planetary_computer(self.api_params["url"]):
+            items = sign_planetary_computer_items(items)
         return items
 
     @staticmethod
@@ -510,7 +440,7 @@ class XarraySTACAPIBackend(STACAPIBackend):
                 bounds=union_bounds,
                 resolution=effective_resolution,
                 resampling=resampling,
-                gdal_env=_GDAL_ENV,
+                gdal_env=GDAL_ENV,
             )
             union_stack = _slice_to_bounds(union_stack, union_bounds).compute()
 

@@ -18,13 +18,13 @@ from titiler.core.resources.enums import ImageType
 from titiler.core.utils import render_image
 from xarray import DataArray
 
+from jupyter_tiler import _stac as stac_module
 from jupyter_tiler.titiler import _xarray_stac_backend as backend_module
 from jupyter_tiler.titiler._server import TiTilerServer
 from jupyter_tiler.titiler._xarray_stac_backend import (
     _apply_nodata_transparency,
     _filter_items_by_nodata,
     _nodata_alpha_mask,
-    _sign_planetary_computer_items,
 )
 
 
@@ -279,14 +279,14 @@ async def test_multiple_stac_tiles_load_concurrently(
 
     # Planetary Computer URLs trigger SAS signing; spy on the signer and make
     # the token fetch a no-op (local COG hrefs are not blob URLs anyway)
-    real_sign = backend_module._sign_planetary_computer_items
+    real_sign = stac_module.sign_planetary_computer_items
 
     def spy_sign(items: list[pystac.Item]) -> list[pystac.Item]:
         sign_calls.append(items)
         return real_sign(items)
 
-    monkeypatch.setattr(backend_module, "_sign_planetary_computer_items", spy_sign)
-    monkeypatch.setattr(backend_module, "_pc_sas_token", lambda *_args: "sig=fake")
+    monkeypatch.setattr(backend_module, "sign_planetary_computer_items", spy_sign)
+    monkeypatch.setattr(stac_module, "pc_sas_token", lambda *_args: "sig=fake")
 
     tile_url = await clean_titiler_server.add_stac_array(
         stac_url="https://planetarycomputer.microsoft.com/api/stac/v1",
@@ -342,7 +342,7 @@ async def test_multiple_stac_tiles_load_concurrently(
 def test_sign_planetary_computer_items_signs_blob_hrefs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(backend_module, "_pc_sas_token", lambda *_args: "sig=fake")
+    monkeypatch.setattr(stac_module, "pc_sas_token", lambda *_args: "sig=fake")
     item = pystac.Item(
         id="item-0",
         collection="test",
@@ -356,7 +356,7 @@ def test_sign_planetary_computer_items_signs_blob_hrefs(
     item.add_asset("preview", pystac.Asset(href="https://example.com/preview.png"))
     item.add_asset("signed", pystac.Asset(href=blob_href + "?sig=already"))
 
-    out = _sign_planetary_computer_items([item])
+    out = stac_module.sign_planetary_computer_items([item])
 
     assert out[0].assets["B03"].href == blob_href + "?sig=fake"
     assert out[0].assets["preview"].href == "https://example.com/preview.png"

@@ -16,6 +16,7 @@ class TestBuildTileQueryParams:
         tile_dim_scale: int = 1,
         has_algorithm: bool = False,
         extra_params: dict[str, str | int] | None = None,
+        is_rgb: bool = False,
     ) -> dict[str, str | int]:
         return _build_tile_query_params(
             colormap_name=colormap_name,
@@ -24,6 +25,7 @@ class TestBuildTileQueryParams:
             tile_dim_scale=tile_dim_scale,
             has_algorithm=has_algorithm,
             extra_params=extra_params or {},
+            is_rgb=is_rgb,
         )
 
     def test_defaults_to_viridis_colormap_name(self) -> None:
@@ -64,3 +66,12 @@ class TestBuildTileQueryParams:
 
     def test_colormap_range_becomes_rescale(self) -> None:
         assert self._build(colormap_range=(0, 1))["rescale"] == "0,1"
+
+    def test_rgb_data_has_no_default_colormap(self) -> None:
+        params = self._build(is_rgb=True, colormap_range=(0, 3000))
+        assert "colormap_name" not in params
+        assert "colormap" not in params
+        assert params["rescale"] == "0,3000"
+
+    def test_rgb_data_keeps_explicit_colormap_name(self) -> None:
+        assert self._build(is_rgb=True, colormap_name="cool")["colormap_name"] == "cool"
