@@ -91,6 +91,9 @@ class ChunkCache:
                 return chunk
             chunk = np.asarray(array.blocks[block_id].compute())
             with self._lock:
+                old = self._chunks.pop(key, None)
+                if old is not None:
+                    self._nbytes -= old.nbytes
                 self._chunks[key] = chunk
                 self._nbytes += chunk.nbytes
                 self._evict()
